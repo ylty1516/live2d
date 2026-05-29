@@ -1,0 +1,25 @@
+export {};
+
+type PetUtilityAction =
+  | "toggle-cultivation"
+  | "toggle-achievements"
+  | "random-expression"
+  | "show-time"
+  | "focus-25"
+  | "break-5"
+  | "remind-10"
+  | "test-5"
+  | "cancel-timer";
+
+declare global {
+  interface Window {
+    petAPI: {
+      getCursorPoint(): Promise<{ x: number; y: number }>;
+      moveWindow(dx: number, dy: number): Promise<boolean>;
+      showMenu(): Promise<void>;
+      notify(options: { title: string; body: string }): Promise<boolean>;
+      onUtilityAction(listener: (action: PetUtilityAction) => void): () => void;
+      quit(): Promise<void>;
+    };
+  }
+}
