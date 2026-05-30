@@ -11,6 +11,10 @@
     "build:renderer": "vite build",
     "build": "npm run build:electron && npm run build:renderer",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.electron.json",
+    "verify:cultivation": "node scripts/verify-cultivation.cjs",
+    "verify:project": "node scripts/verify-project.cjs",
+    "verify:runtime": "node scripts/verify-electron-runtime.cjs",
+    "verify": "npm run typecheck && npm run build && npm run verify:cultivation && npm run verify:project && npm run verify:runtime",
     "package:win": "npm run build && cross-env ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ electron-builder --win nsis --x64"
   },
   "build": {

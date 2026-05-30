@@ -9,13 +9,9 @@ type PetUtilityAction =
   | "toggle-cultivation"
   | "toggle-achievements"
   | "random-expression"
-  | "show-time"
-  | "focus-25"
-  | "break-5"
-  | "remind-10"
-  | "test-5"
-  | "cancel-timer"
-  | "reset-cultivation";
+  | "reset-cultivation"
+  | "open-gm"
+  | "open-story";
 
 type NotifyOptions = {
   title: string;
@@ -41,3 +37,9 @@ const api = {
 };
 
 contextBridge.exposeInMainWorld("petAPI", api);
+
+if (process.env.PET_E2E === "1") {
+  contextBridge.exposeInMainWorld("petTestAPI", {
+    sendUtilityAction: (action: PetUtilityAction) => ipcRenderer.invoke("pet:e2e-action", action) as Promise<boolean>
+  });
+}

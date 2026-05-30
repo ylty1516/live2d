@@ -2,19 +2,20 @@
 setlocal
 cd /d "%~dp0"
 
-set "APP_EXE="
-for %%F in ("%~dp0release\win-unpacked\*.exe") do (
-  set "APP_EXE=%%~fF"
-  goto :found
-)
-
-:found
-if "%APP_EXE%"=="" (
-  echo Desktop pet executable was not found.
-  echo Run npm.cmd run package:win first to rebuild the latest code, then try this script again.
+echo Building latest desktop pet...
+call npm.cmd run build
+if errorlevel 1 (
+  echo Build failed. The app was not started.
   pause
   exit /b 1
 )
 
-start "" "%APP_EXE%"
+if not exist "%~dp0node_modules\electron\dist\electron.exe" (
+  echo Electron executable was not found in node_modules.
+  echo Run npm.cmd install first, then try this script again.
+  pause
+  exit /b 1
+)
+
+start "" "%~dp0node_modules\electron\dist\electron.exe" .
 endlocal

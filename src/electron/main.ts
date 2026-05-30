@@ -6,22 +6,20 @@ let lastMenuShownAt = 0;
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 const COMPACT_WINDOW_WIDTH = 380;
 const COMPACT_WINDOW_HEIGHT = 360;
-const EXPANDED_WINDOW_WIDTH = 760;
-const EXPANDED_WINDOW_HEIGHT = 420;
+const EXPANDED_WINDOW_WIDTH = 1020;
+const EXPANDED_WINDOW_HEIGHT = 492;
+const DRAG_VISIBLE_MARGIN = 48;
 
 type PetUtilityAction =
   | "toggle-cultivation"
   | "toggle-achievements"
   | "random-expression"
-  | "show-time"
-  | "focus-25"
-  | "break-5"
-  | "remind-10"
-  | "test-5"
-  | "cancel-timer"
-  | "reset-cultivation";
+  | "reset-cultivation"
+  | "open-gm"
+  | "open-story";
 
 type WindowLayout = "compact" | "expanded";
+const isE2E = process.env.PET_E2E === "1";
 let currentWindowLayout: WindowLayout = "compact";
 
 function clamp(value: number, min: number, max: number): number {
@@ -43,15 +41,27 @@ function clampWindowPosition(window: BrowserWindow, x: number, y: number, width:
   ];
 }
 
+function clampWindowDragPosition(window: BrowserWindow, x: number, y: number, width: number, height: number): [number, number] {
+  const display = screen.getDisplayMatching(window.getBounds());
+  const bounds = display.bounds;
+  const dragWidth = currentWindowLayout === "expanded" ? COMPACT_WINDOW_WIDTH : width;
+  const dragHeight = currentWindowLayout === "expanded" ? COMPACT_WINDOW_HEIGHT : height;
+  const minX = bounds.x - Math.max(0, dragWidth - DRAG_VISIBLE_MARGIN);
+  const minY = bounds.y - Math.max(0, dragHeight - DRAG_VISIBLE_MARGIN);
+  const maxX = bounds.x + bounds.width - DRAG_VISIBLE_MARGIN;
+  const maxY = bounds.y + bounds.height - DRAG_VISIBLE_MARGIN;
+
+  return [
+    Math.round(clamp(x, minX, maxX)),
+    Math.round(clamp(y, minY, maxY))
+  ];
+}
+
 function enforceWindowSize(window: BrowserWindow, layout = currentWindowLayout): void {
   const [width, height] = getWindowSize(layout);
-  const [x, y] = clampWindowPosition(window, window.getBounds().x, window.getBounds().y, width, height);
-  window.setBounds({
-    x,
-    y,
-    width,
-    height
-  });
+  const bounds = window.getBounds();
+  const [x, y] = clampWindowPosition(window, bounds.x, bounds.y, width, height);
+  window.setBounds({ x, y, width, height });
   window.webContents.setZoomFactor(1);
 }
 
@@ -106,30 +116,13 @@ function showPetMenu(): void {
       label: "随机表情",
       click: () => sendPetAction("random-expression")
     },
-    { type: "separator" },
     {
-      label: "显示时间",
-      click: () => sendPetAction("show-time")
+      label: "GM通道",
+      click: () => sendPetAction("open-gm")
     },
     {
-      label: "专注 25 分钟",
-      click: () => sendPetAction("focus-25")
-    },
-    {
-      label: "休息 5 分钟",
-      click: () => sendPetAction("break-5")
-    },
-    {
-      label: "10 分钟后提醒",
-      click: () => sendPetAction("remind-10")
-    },
-    {
-      label: "5 秒测试提醒",
-      click: () => sendPetAction("test-5")
-    },
-    {
-      label: "取消计时/提醒",
-      click: () => sendPetAction("cancel-timer")
+      label: "剧情回顾",
+      click: () => sendPetAction("open-story")
     },
     { type: "separator" },
     {
@@ -211,7 +204,7 @@ ipcMain.handle("window:move-by", (event, dx: number, dy: number) => {
 
   const bounds = window.getBounds();
   const [width, height] = getWindowSize();
-  const [x, y] = clampWindowPosition(window, bounds.x + dx, bounds.y + dy, width, height);
+  const [x, y] = clampWindowDragPosition(window, bounds.x + dx, bounds.y + dy, width, height);
   window.setBounds({ x, y, width, height });
   window.webContents.setZoomFactor(1);
   return true;
@@ -244,6 +237,26 @@ ipcMain.handle("app:notify", (_event, options: { title?: unknown; body?: unknown
 
 ipcMain.handle("app:quit", () => {
   app.quit();
+});
+
+ipcMain.handle("pet:e2e-action", (_event, action: unknown) => {
+  if (!isE2E || typeof action !== "string") {
+    return false;
+  }
+
+  if (![
+    "toggle-cultivation",
+    "toggle-achievements",
+    "random-expression",
+    "reset-cultivation",
+    "open-gm",
+    "open-story"
+  ].includes(action)) {
+    return false;
+  }
+
+  sendPetAction(action as PetUtilityAction);
+  return true;
 });
 
 if (!gotSingleInstanceLock) {

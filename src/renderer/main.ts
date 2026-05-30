@@ -1,5 +1,5 @@
 import "./style.css";
-import { createCultivationPanel, type CultivationDebugState } from "./cultivation";
+import { createCultivationPanel, type AchievementReward, type CultivationDebugState, type ItemId } from "./cultivation";
 
 type PetManifest = {
   name: string;
@@ -124,20 +124,9 @@ type PetUtilityAction =
   | "toggle-cultivation"
   | "toggle-achievements"
   | "random-expression"
-  | "show-time"
-  | "focus-25"
-  | "break-5"
-  | "remind-10"
-  | "test-5"
-  | "cancel-timer"
-  | "reset-cultivation";
-
-type UtilityTimer = {
-  label: string;
-  doneText: string;
-  timeoutId: number;
-  endsAt: number;
-};
+  | "reset-cultivation"
+  | "open-gm"
+  | "open-story";
 
 type WindowLayout = "compact" | "expanded";
 
@@ -145,7 +134,9 @@ type AchievementDefinition = {
   id: string;
   title: string;
   description: string;
+  category?: string;
   target: number;
+  reward?: AchievementReward;
   getValue: (debugState: CultivationDebugState | null) => number;
 };
 
@@ -158,7 +149,10 @@ type AchievementProgress = {
 type AchievementEntry = {
   definition: AchievementDefinition;
   progress: AchievementProgress;
+  rewardClaimed: boolean;
 };
+
+type AchievementFilter = "claimable" | "active" | "claimed" | "all";
 
 type DragState = {
   active: boolean;
@@ -328,6 +322,176 @@ const ACHIEVEMENTS: AchievementDefinition[] = [
   }
 ];
 
+const STAGE_TARGETS = [1, 3, 5, 8, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 500, 750, 1000];
+const LEVEL_TARGETS = [2, 5, 10, 15, 20, 30, 40, 50, 60, 75, 90, 100, 125, 150, 180, 220, 260, 300];
+const GOLD_TARGETS = [100, 300, 600, 1000, 1800, 3000, 5000, 8000, 12000, 18000, 26000, 36000, 50000, 70000, 95000, 120000, 160000, 220000];
+const STAT_TARGETS = [20, 35, 50, 75, 100, 140, 180, 240, 320, 420, 560, 720];
+const HP_TARGETS = [150, 220, 320, 460, 650, 900, 1250, 1700, 2300, 3200, 4500, 6200];
+const EQUIPMENT_TARGETS = [1, 3, 6, 10, 15, 20, 30, 45, 60, 80, 100, 140, 180, 240, 320, 420];
+const AREA_TARGETS = [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+
+function makeStageReward(kind: string, index: number, target: number): AchievementReward {
+  const tier = index + 1;
+  const reward: AchievementReward = {
+    gold: 30 + tier * 18 + Math.floor(target * 0.22),
+    exp: 35 + tier * 24 + Math.floor(target * 0.5)
+  };
+
+  if (tier % 4 === 0) {
+    reward.itemId = "mediumPotion";
+    reward.itemCount = 1 + Math.floor(tier / 8);
+  } else if (tier % 5 === 0) {
+    reward.itemId = "travelCharm";
+    reward.itemCount = 1;
+  } else if (tier % 7 === 0) {
+    reward.itemId = "treasureCompass";
+    reward.itemCount = 1;
+  }
+
+  if (kind === "level" && tier % 3 === 0) {
+    reward.attack = 1 + Math.floor(tier / 6);
+    reward.maxHp = 8 + tier * 2;
+  }
+  if (kind === "attack") {
+    reward.attack = 1 + Math.floor(tier / 4);
+  }
+  if (kind === "hp") {
+    reward.maxHp = 10 + tier * 4;
+  }
+  if (kind === "area" && tier % 3 === 0) {
+    reward.itemId = "aegisCharm";
+    reward.itemCount = 1;
+  }
+
+  return reward;
+}
+
+function createStageAchievements(options: {
+  idPrefix: string;
+  titlePrefix: string;
+  description: string;
+  category: string;
+  targets: number[];
+  rewardKind: string;
+  getValue: AchievementDefinition["getValue"];
+}): AchievementDefinition[] {
+  return options.targets.map((target, index) => ({
+    id: `${options.idPrefix}-${target}`,
+    title: `${options.titlePrefix} ${index + 1}`,
+    description: `${options.description}${target}`,
+    category: options.category,
+    target,
+    reward: makeStageReward(options.rewardKind, index, target),
+    getValue: options.getValue
+  }));
+}
+
+const STAGE_ACHIEVEMENTS: AchievementDefinition[] = [
+  ...createStageAchievements({
+    idPrefix: "level",
+    titlePrefix: "魔女成长",
+    description: "角色等级达到 Lv.",
+    category: "等级",
+    targets: LEVEL_TARGETS,
+    rewardKind: "level",
+    getValue: (debugState) => debugState?.state.level ?? 1
+  }),
+  ...createStageAchievements({
+    idPrefix: "explore",
+    titlePrefix: "洞窟足迹",
+    description: "累计探索次数达到 ",
+    category: "探索",
+    targets: STAGE_TARGETS,
+    rewardKind: "explore",
+    getValue: (debugState) => debugState?.state.totalExplores ?? 0
+  }),
+  ...createStageAchievements({
+    idPrefix: "gold",
+    titlePrefix: "金币收藏",
+    description: "持有金币达到 ",
+    category: "财富",
+    targets: GOLD_TARGETS,
+    rewardKind: "gold",
+    getValue: (debugState) => debugState?.state.gold ?? 0
+  }),
+  ...createStageAchievements({
+    idPrefix: "attack",
+    titlePrefix: "蓝焰锋芒",
+    description: "攻击力达到 ",
+    category: "战力",
+    targets: STAT_TARGETS,
+    rewardKind: "attack",
+    getValue: (debugState) => debugState?.state.attack ?? 0
+  }),
+  ...createStageAchievements({
+    idPrefix: "hp",
+    titlePrefix: "生命回路",
+    description: "最大生命达到 ",
+    category: "战力",
+    targets: HP_TARGETS,
+    rewardKind: "hp",
+    getValue: (debugState) => debugState?.state.maxHp ?? 0
+  }),
+  ...createStageAchievements({
+    idPrefix: "equipment-bag",
+    titlePrefix: "装备收藏",
+    description: "背包装备数量达到 ",
+    category: "装备",
+    targets: EQUIPMENT_TARGETS,
+    rewardKind: "equipment",
+    getValue: (debugState) => debugState?.state.equipmentBag.length ?? 0
+  }),
+  ...createStageAchievements({
+    idPrefix: "checkin",
+    titlePrefix: "每日节奏",
+    description: "连续签到达到 ",
+    category: "日常",
+    targets: [1, 2, 3, 5, 7, 10, 14, 21, 30, 45, 60, 90],
+    rewardKind: "checkin",
+    getValue: (debugState) => debugState?.state.checkInStreak ?? 0
+  }),
+  ...createStageAchievements({
+    idPrefix: "area",
+    titlePrefix: "区域解锁",
+    description: "当前可进入区域达到 Lv.",
+    category: "区域",
+    targets: AREA_TARGETS,
+    rewardKind: "area",
+    getValue: (debugState) => debugState?.state.selectedAreaLevel ?? 1
+  }),
+  ...createStageAchievements({
+    idPrefix: "equipped",
+    titlePrefix: "六件套准备",
+    description: "已装备部位达到 ",
+    category: "装备",
+    targets: [1, 2, 3, 4, 5, 6],
+    rewardKind: "equipment",
+    getValue: (debugState) => {
+      const equipped = debugState?.state.equipped;
+      return equipped ? Object.values(equipped).filter(Boolean).length : 0;
+    }
+  })
+];
+
+const ALL_ACHIEVEMENTS: AchievementDefinition[] = [...ACHIEVEMENTS, ...STAGE_ACHIEVEMENTS];
+const MIN_ACHIEVEMENT_COUNT = 100;
+
+function assertAchievementCatalog(definitions: AchievementDefinition[]): void {
+  if (definitions.length < MIN_ACHIEVEMENT_COUNT) {
+    throw new Error(`Achievement catalog must contain at least ${MIN_ACHIEVEMENT_COUNT} entries.`);
+  }
+
+  const ids = new Set<string>();
+  for (const definition of definitions) {
+    if (ids.has(definition.id)) {
+      throw new Error(`Duplicate achievement id: ${definition.id}`);
+    }
+    ids.add(definition.id);
+  }
+}
+
+assertAchievementCatalog(ALL_ACHIEVEMENTS);
+
 const state = {
   manifest: null as PetManifest | null,
   images: null as Record<SpriteImageKey, HTMLImageElement> | null,
@@ -336,7 +500,6 @@ const state = {
   modeUntil: 0,
   lastInteractionAt: performance.now(),
   bubble: null as SpeechBubble | null,
-  utilityTimer: null as UtilityTimer | null,
   expression: {
     key: null,
     startedAt: 0,
@@ -360,6 +523,7 @@ let achievementPanelVisible = false;
 let achievementLastRenderedAt = 0;
 let achievementLastSignature = "";
 let achievementScrollTop = 0;
+let achievementFilter: AchievementFilter = "claimable";
 let cultivationPanelVisible = false;
 let currentWindowLayout: WindowLayout = "compact";
 
@@ -436,59 +600,43 @@ function showBubble(text: string, duration = 2600): void {
   };
 }
 
-function formatClockTime(date: Date): string {
-  return date.toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit"
-  });
-}
-
-function formatClockDate(date: Date): string {
-  return date.toLocaleDateString("zh-CN", {
-    month: "long",
-    day: "numeric",
-    weekday: "short"
-  });
-}
-
-function formatTimer(ms: number): string {
-  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
-}
-
-function clearUtilityTimer(showMessage: boolean): void {
-  if (!state.utilityTimer) {
-    if (showMessage) {
-      showBubble("现在没有正在计时的任务。");
-    }
-    return;
+function formatAchievementReward(reward: AchievementReward | undefined): string {
+  if (!reward) {
+    return "奖励：金币+20，经验+20";
   }
 
-  window.clearTimeout(state.utilityTimer.timeoutId);
-  state.utilityTimer = null;
-  if (showMessage) {
-    showBubble("计时已经取消。");
+  const parts: string[] = [];
+  if (reward.gold) {
+    parts.push(`金币+${reward.gold}`);
   }
-}
+  if (reward.exp) {
+    parts.push(`经验+${reward.exp}`);
+  }
+  if (reward.itemId && reward.itemCount) {
+    const itemNames: Record<ItemId, string> = {
+      smallPotion: "小药水",
+      mediumPotion: "中药水",
+      largePotion: "大药水",
+      springDew: "泉露",
+      reviveFeather: "醒梦羽",
+      travelCharm: "旅符",
+      aegisCharm: "护符",
+      treasureCompass: "宝罗盘",
+      attackScroll: "攻击卷轴",
+      battleManual: "战斗手册",
+      lifeCrystal: "生命水晶",
+      heartRelic: "心之遗物"
+    };
+    parts.push(`${itemNames[reward.itemId]}+${reward.itemCount}`);
+  }
+  if (reward.attack) {
+    parts.push(`攻击+${reward.attack}`);
+  }
+  if (reward.maxHp) {
+    parts.push(`生命+${reward.maxHp}`);
+  }
 
-function startUtilityTimer(label: string, durationMs: number, doneText: string): void {
-  clearUtilityTimer(false);
-  const endsAt = performance.now() + durationMs;
-  const timeoutId = window.setTimeout(() => {
-    state.utilityTimer = null;
-    showBubble(doneText, 6000);
-    void petAPI.notify({ title: "桌宠提醒", body: doneText });
-  }, durationMs);
-
-  state.utilityTimer = {
-    label,
-    doneText,
-    timeoutId,
-    endsAt
-  };
-  showBubble(`${label}开始，${Math.round(durationMs / 60000)} 分钟后提醒你。`, 3600);
+  return `奖励：${parts.join("，") || "金币+20，经验+20"}`;
 }
 
 function getAchievementProgress(definition: AchievementDefinition): AchievementProgress {
@@ -501,14 +649,40 @@ function getAchievementProgress(definition: AchievementDefinition): AchievementP
 }
 
 function getAchievementEntries(): AchievementEntry[] {
-  return ACHIEVEMENTS.map((definition) => ({
+  const debugState = cultivationPanel?.getDebugState() ?? null;
+  const claimed = new Set(debugState?.state.achievementRewardsClaimed ?? []);
+  return ALL_ACHIEVEMENTS.map((definition) => ({
     definition,
-    progress: getAchievementProgress(definition)
-  }));
+    progress: getAchievementProgress(definition),
+    rewardClaimed: claimed.has(definition.id)
+  })).sort((a, b) => {
+    const aClaimable = a.progress.unlocked && !a.rewardClaimed;
+    const bClaimable = b.progress.unlocked && !b.rewardClaimed;
+    if (aClaimable !== bClaimable) {
+      return aClaimable ? -1 : 1;
+    }
+    if (a.rewardClaimed !== b.rewardClaimed) {
+      return a.rewardClaimed ? 1 : -1;
+    }
+    return b.progress.percent - a.progress.percent;
+  });
 }
 
 function getAchievementSignature(entries: AchievementEntry[]): string {
-  return entries.map((entry) => `${entry.definition.id}:${entry.progress.value}`).join("|");
+  return `${achievementFilter}|${entries.map((entry) => `${entry.definition.id}:${entry.progress.value}:${entry.rewardClaimed ? 1 : 0}`).join("|")}`;
+}
+
+function getFilteredAchievementEntries(entries: AchievementEntry[]): AchievementEntry[] {
+  if (achievementFilter === "claimable") {
+    return entries.filter((entry) => entry.progress.unlocked && !entry.rewardClaimed);
+  }
+  if (achievementFilter === "active") {
+    return entries.filter((entry) => !entry.progress.unlocked);
+  }
+  if (achievementFilter === "claimed") {
+    return entries.filter((entry) => entry.rewardClaimed);
+  }
+  return entries;
 }
 
 function renderAchievementPanel(entries = getAchievementEntries()): void {
@@ -526,6 +700,9 @@ function renderAchievementPanel(entries = getAchievementEntries()): void {
   }
 
   const unlockedCount = entries.filter((entry) => entry.progress.unlocked).length;
+  const claimedCount = entries.filter((entry) => entry.rewardClaimed).length;
+  const claimableCount = entries.filter((entry) => entry.progress.unlocked && !entry.rewardClaimed).length;
+  const visibleEntries = getFilteredAchievementEntries(entries);
 
   const panel = document.createElement("section");
   panel.className = "achievement-card";
@@ -533,7 +710,11 @@ function renderAchievementPanel(entries = getAchievementEntries()): void {
   const header = document.createElement("div");
   header.className = "achievement-header";
   const title = document.createElement("div");
-  title.innerHTML = `<strong>成就</strong><span>${unlockedCount}/${ACHIEVEMENTS.length}</span>`;
+  const titleText = document.createElement("strong");
+  titleText.textContent = "成就";
+  const titleCount = document.createElement("span");
+  titleCount.textContent = `${unlockedCount}/${ALL_ACHIEVEMENTS.length} 达成 · ${claimableCount} 可领取`;
+  title.append(titleText, titleCount);
   const closeButton = document.createElement("button");
   closeButton.className = "achievement-close";
   closeButton.type = "button";
@@ -546,21 +727,72 @@ function renderAchievementPanel(entries = getAchievementEntries()): void {
   header.append(title, closeButton);
   panel.append(header);
 
+  const filters = document.createElement("div");
+  filters.className = "achievement-filters";
+  const filterItems: Array<[AchievementFilter, string, number]> = [
+    ["claimable", "可领", claimableCount],
+    ["active", "进行", ALL_ACHIEVEMENTS.length - unlockedCount],
+    ["claimed", "已领", claimedCount],
+    ["all", "全部", ALL_ACHIEVEMENTS.length]
+  ];
+  for (const [filter, label, count] of filterItems) {
+    const filterButton = document.createElement("button");
+    filterButton.type = "button";
+    filterButton.className = "achievement-filter";
+    filterButton.classList.toggle("is-active", achievementFilter === filter);
+    filterButton.textContent = `${label} ${count}`;
+    filterButton.addEventListener("click", () => {
+      achievementFilter = filter;
+      achievementScrollTop = 0;
+      renderAchievementPanel(entries);
+    });
+    filters.append(filterButton);
+  }
+  panel.append(filters);
+
   const list = document.createElement("div");
   list.className = "achievement-list";
-  for (const { definition, progress } of entries) {
+  if (visibleEntries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "achievement-empty";
+    empty.textContent = achievementFilter === "claimable"
+      ? "暂无可领取奖励，继续探索一下就会亮起来。"
+      : "这个分类暂时没有成就。";
+    list.append(empty);
+  }
+
+  for (const { definition, progress, rewardClaimed } of visibleEntries) {
+    const claimable = progress.unlocked && !rewardClaimed;
     const item = document.createElement("div");
     item.className = "achievement-item";
     item.classList.toggle("is-unlocked", progress.unlocked);
+    item.classList.toggle("is-claimable", claimable);
+    item.classList.toggle("is-claimed", rewardClaimed);
 
     const text = document.createElement("div");
     text.className = "achievement-text";
     const cappedValue = Math.min(progress.value, definition.target);
-    text.innerHTML = `<strong>${definition.title}</strong><span>${definition.description} · ${cappedValue}/${definition.target}</span>`;
+    const itemTitle = document.createElement("strong");
+    itemTitle.textContent = `${definition.category ?? "成就"} · ${definition.title}`;
+    const itemDescription = document.createElement("span");
+    itemDescription.textContent = `${definition.description} · ${cappedValue}/${definition.target}`;
+    const rewardText = document.createElement("span");
+    rewardText.className = "achievement-reward";
+    rewardText.textContent = formatAchievementReward(definition.reward);
+    text.append(itemTitle, itemDescription, rewardText);
 
-    const badge = document.createElement("div");
-    badge.className = "achievement-badge";
-    badge.textContent = progress.unlocked ? "已达成" : `${progress.percent}%`;
+    const action = document.createElement("button");
+    action.className = "achievement-action";
+    action.type = "button";
+    action.disabled = !claimable;
+    action.textContent = rewardClaimed ? "已领取" : progress.unlocked ? "领取" : `${progress.percent}%`;
+    action.addEventListener("click", () => {
+      const reward = definition.reward ?? { gold: 20, exp: 20 };
+      if (!claimable || !cultivationPanel?.claimAchievementReward(definition.id, reward)) {
+        return;
+      }
+      renderAchievementPanel();
+    });
 
     const bar = document.createElement("div");
     bar.className = "achievement-bar";
@@ -568,7 +800,7 @@ function renderAchievementPanel(entries = getAchievementEntries()): void {
     fill.style.width = `${progress.percent}%`;
     bar.append(fill);
 
-    item.append(text, badge, bar);
+    item.append(text, action, bar);
     list.append(item);
   }
   panel.append(list);
@@ -601,6 +833,16 @@ function handleUtilityAction(action: PetUtilityAction): void {
     return;
   }
 
+  if (action === "open-gm") {
+    cultivationPanel?.openGmDialog();
+    return;
+  }
+
+  if (action === "open-story") {
+    cultivationPanel?.openStoryDialog();
+    return;
+  }
+
   if (action === "toggle-achievements") {
     achievementPanelVisible = !achievementPanelVisible;
     syncWindowLayout();
@@ -615,33 +857,6 @@ function handleUtilityAction(action: PetUtilityAction): void {
     return;
   }
 
-  if (action === "show-time") {
-    const now = new Date();
-    showBubble(`${formatClockDate(now)} ${formatClockTime(now)}`, 4200);
-    return;
-  }
-
-  if (action === "focus-25") {
-    startUtilityTimer("专注", 25 * 60 * 1000, "25 分钟专注结束，起来活动一下吧。");
-    return;
-  }
-
-  if (action === "break-5") {
-    startUtilityTimer("休息", 5 * 60 * 1000, "5 分钟休息结束，可以回来继续啦。");
-    return;
-  }
-
-  if (action === "remind-10") {
-    startUtilityTimer("提醒", 10 * 60 * 1000, "10 分钟到了，别忘了刚才要做的事。");
-    return;
-  }
-
-  if (action === "test-5") {
-    startUtilityTimer("测试", 5 * 1000, "测试提醒到了，功能是通的。");
-    return;
-  }
-
-  clearUtilityTimer(true);
 }
 
 function setMode(mode: PetMode, durationMs: number): void {
@@ -1055,41 +1270,6 @@ function drawSpeechBubble(now: number): void {
   ctx.restore();
 }
 
-function drawUtilityTimer(now: number): void {
-  const manifest = state.manifest;
-  if (!manifest || !state.utilityTimer) {
-    return;
-  }
-
-  const remaining = state.utilityTimer.endsAt - now;
-  if (remaining <= 0) {
-    return;
-  }
-
-  const text = `${state.utilityTimer.label} ${formatTimer(remaining)}`;
-  const width = 96;
-  const height = 28;
-  const x = manifest.viewport.width - width - 28;
-  const y = state.bubble ? 72 : 24;
-
-  ctx.save();
-  ctx.font = "13px Microsoft YaHei, sans-serif";
-  ctx.textBaseline = "middle";
-  ctx.shadowColor = "rgba(14, 39, 76, 0.18)";
-  ctx.shadowBlur = 6;
-  ctx.shadowOffsetY = 2;
-  drawRoundedRect(ctx, x, y, width, height, 8);
-  ctx.fillStyle = "rgba(238, 250, 255, 0.93)";
-  ctx.fill();
-  ctx.shadowColor = "transparent";
-  ctx.strokeStyle = "rgba(80, 172, 215, 0.86)";
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  ctx.fillStyle = "#16324c";
-  ctx.fillText(text, x + 10, y + height / 2 + 1);
-  ctx.restore();
-}
-
 function drawWaterEffects(now: number): void {
   const manifest = state.manifest;
   if (!manifest) {
@@ -1194,7 +1374,6 @@ function drawPet(now: number): void {
 
   drawWaterEffects(now);
   drawSpeechBubble(now);
-  drawUtilityTimer(now);
   refreshAchievementPanelIfNeeded(now);
 
   (window as DebugWindow).__PET_DEBUG__ = {
