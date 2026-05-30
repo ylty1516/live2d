@@ -1,12 +1,13 @@
 import { app, BrowserWindow, ipcMain, Menu, Notification, screen } from "electron";
 import path from "node:path";
 
-const BASE_WINDOW_WIDTH = 760;
-const BASE_WINDOW_HEIGHT = 420;
-
 let mainWindow: BrowserWindow | null = null;
 let lastMenuShownAt = 0;
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
+const COMPACT_WINDOW_WIDTH = 380;
+const COMPACT_WINDOW_HEIGHT = 360;
+const EXPANDED_WINDOW_WIDTH = 760;
+const EXPANDED_WINDOW_HEIGHT = 420;
 
 type PetUtilityAction =
   | "toggle-cultivation"
@@ -17,25 +18,47 @@ type PetUtilityAction =
   | "break-5"
   | "remind-10"
   | "test-5"
-  | "cancel-timer";
+  | "cancel-timer"
+  | "reset-cultivation";
 
-function getWindowSize(): [number, number] {
-  return [BASE_WINDOW_WIDTH, BASE_WINDOW_HEIGHT];
+type WindowLayout = "compact" | "expanded";
+let currentWindowLayout: WindowLayout = "compact";
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
 }
 
-function enforceWindowSize(window: BrowserWindow): void {
-  const [width, height] = getWindowSize();
-  const [currentWidth, currentHeight] = window.getSize();
-  if (currentWidth !== width || currentHeight !== height) {
-    window.setSize(width, height, false);
-  }
+function getWindowSize(layout = currentWindowLayout): [number, number] {
+  return layout === "expanded"
+    ? [EXPANDED_WINDOW_WIDTH, EXPANDED_WINDOW_HEIGHT]
+    : [COMPACT_WINDOW_WIDTH, COMPACT_WINDOW_HEIGHT];
+}
+
+function clampWindowPosition(window: BrowserWindow, x: number, y: number, width: number, height: number): [number, number] {
+  const display = screen.getDisplayMatching(window.getBounds());
+  const workArea = display.workArea;
+  return [
+    Math.round(clamp(x, workArea.x, workArea.x + workArea.width - width)),
+    Math.round(clamp(y, workArea.y, workArea.y + workArea.height - height))
+  ];
+}
+
+function enforceWindowSize(window: BrowserWindow, layout = currentWindowLayout): void {
+  const [width, height] = getWindowSize(layout);
+  const [x, y] = clampWindowPosition(window, window.getBounds().x, window.getBounds().y, width, height);
+  window.setBounds({
+    x,
+    y,
+    width,
+    height
+  });
   window.webContents.setZoomFactor(1);
 }
 
-function placeNearBottomRight(window: BrowserWindow): void {
+function placeNearBottomRight(window: BrowserWindow, layout = currentWindowLayout): void {
   const display = screen.getPrimaryDisplay();
   const { x, y, width, height } = display.workArea;
-  const [windowWidth, windowHeight] = getWindowSize();
+  const [windowWidth, windowHeight] = getWindowSize(layout);
 
   window.setBounds({
     x: Math.round(x + width - windowWidth - 32),
@@ -43,6 +66,16 @@ function placeNearBottomRight(window: BrowserWindow): void {
     width: windowWidth,
     height: windowHeight
   });
+  window.webContents.setZoomFactor(1);
+}
+
+function setWindowLayout(window: BrowserWindow, layout: WindowLayout): void {
+  currentWindowLayout = layout;
+  const bounds = window.getBounds();
+  const [width, height] = getWindowSize(layout);
+  const [x, y] = clampWindowPosition(window, bounds.x + bounds.width - width, bounds.y + bounds.height - height, width, height);
+  window.setBounds({ x, y, width, height });
+  window.webContents.setZoomFactor(1);
 }
 
 function sendPetAction(action: PetUtilityAction): void {
@@ -107,6 +140,10 @@ function showPetMenu(): void {
         }
       }
     },
+    {
+      label: "重置养成",
+      click: () => sendPetAction("reset-cultivation")
+    },
     { type: "separator" },
     {
       label: "退出",
@@ -118,7 +155,8 @@ function showPetMenu(): void {
 }
 
 function createWindow(): void {
-  const [width, height] = getWindowSize();
+  const [width, height] = getWindowSize("compact");
+  currentWindowLayout = "compact";
 
   mainWindow = new BrowserWindow({
     width,
@@ -142,8 +180,8 @@ function createWindow(): void {
 
   mainWindow.setAlwaysOnTop(true, "screen-saver");
   mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  enforceWindowSize(mainWindow);
-  placeNearBottomRight(mainWindow);
+  enforceWindowSize(mainWindow, "compact");
+  placeNearBottomRight(mainWindow, "compact");
 
   mainWindow.once("ready-to-show", () => {
     mainWindow?.show();
@@ -171,15 +209,21 @@ ipcMain.handle("window:move-by", (event, dx: number, dy: number) => {
     return false;
   }
 
-  const [x, y] = window.getPosition();
+  const bounds = window.getBounds();
   const [width, height] = getWindowSize();
-  window.setBounds({
-    x: Math.round(x + dx),
-    y: Math.round(y + dy),
-    width,
-    height
-  });
+  const [x, y] = clampWindowPosition(window, bounds.x + dx, bounds.y + dy, width, height);
+  window.setBounds({ x, y, width, height });
   window.webContents.setZoomFactor(1);
+  return true;
+});
+
+ipcMain.handle("window:set-layout", (event, layout: unknown) => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window || (layout !== "compact" && layout !== "expanded")) {
+    return false;
+  }
+
+  setWindowLayout(window, layout);
   return true;
 });
 
@@ -209,7 +253,7 @@ if (!gotSingleInstanceLock) {
     if (!mainWindow) {
       return;
     }
-    enforceWindowSize(mainWindow);
+    enforceWindowSize(mainWindow, currentWindowLayout);
     mainWindow.show();
     mainWindow.focus();
   });

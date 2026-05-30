@@ -155,6 +155,7 @@ type CultivationCallbacks = {
   speak(text: string, duration?: number): void;
   notify(title: string, body: string): void;
   react?(reaction: "hit"): void;
+  syncWindowLayout?(expanded: boolean): void;
 };
 
 type ButtonSpec = {
@@ -267,6 +268,20 @@ const DANGER_CONFIG: Record<DangerRank, {
 };
 
 const DANGER_ROLL_TABLE: DangerRank[] = ["D", "D", "D", "C", "C", "C", "B", "B", "A", "S"];
+const DANGER_SUPPLY_PRICE_MULTIPLIER: Record<DangerRank, number> = {
+  S: 1.32,
+  A: 1.16,
+  B: 1,
+  C: 0.94,
+  D: 0.86
+};
+const DANGER_EQUIPMENT_SELL_MULTIPLIER: Record<DangerRank, number> = {
+  S: 1.18,
+  A: 1.09,
+  B: 1,
+  C: 0.96,
+  D: 0.9
+};
 
 const BOSS_NAMES = [
   "裂冠裁决者",
@@ -1130,10 +1145,16 @@ function autoEquipIfStronger(state: CultivationState, item: EquipmentItem): bool
   return true;
 }
 
-function getEquipmentSellPrice(item: EquipmentItem): number {
+function getEquipmentSellPrice(item: EquipmentItem, state?: CultivationState): number {
   const config = EQUIPMENT_QUALITY_CONFIG[item.quality];
   const areaIndex = getAreaIndex(item.areaLevel);
-  return Math.max(1, Math.floor(config.sellBase + areaIndex * config.sellBase * 0.35 + getEquipmentPower(item) * (0.09 + config.power * 0.03)));
+  const qualityIndex = EQUIPMENT_QUALITY_ORDER.indexOf(item.quality);
+  const levelFactor = 1 + areaIndex * 0.52 + item.areaLevel * 0.018;
+  const statValue = item.attackBonus * 10 + item.maxHpBonus * 1.1;
+  const qualityStatMultiplier = 0.18 + qualityIndex * 0.08 + config.power * 0.12;
+  const dangerMultiplier = state?.activeDangerRank ? DANGER_EQUIPMENT_SELL_MULTIPLIER[state.activeDangerRank] : 1;
+  const price = config.sellBase * levelFactor + statValue * qualityStatMultiplier;
+  return Math.max(1, Math.floor(price * dangerMultiplier));
 }
 
 function describeEquipment(item: EquipmentItem): string {
@@ -1419,13 +1440,23 @@ function isGrowthItem(item: ShopItem): boolean {
   return item.category === "growth";
 }
 
+function isSupplyItem(item: ShopItem): boolean {
+  return item.category === "supplies";
+}
+
 function getShopItemPrice(item: ShopItem, state: CultivationState): number {
-  if (!isGrowthItem(item)) {
-    return item.price;
+  let price = item.price;
+
+  if (isSupplyItem(item) && state.activeDangerRank) {
+    price *= DANGER_SUPPLY_PRICE_MULTIPLIER[state.activeDangerRank];
   }
 
-  const purchasedCount = state.inventory[item.id] ?? 0;
-  return Math.floor(item.price * (1 + purchasedCount * 0.32 + purchasedCount ** 1.35 * 0.08));
+  if (isGrowthItem(item)) {
+    const purchasedCount = state.inventory[item.id] ?? 0;
+    price *= 1 + purchasedCount * 0.32 + purchasedCount ** 1.35 * 0.08;
+  }
+
+  return Math.max(1, Math.floor(price));
 }
 
 function getShopItem(itemId: ItemId): ShopItem | undefined {
@@ -1445,6 +1476,7 @@ function formatDuration(ms: number): string {
 
 export function createCultivationPanel(callbacks: CultivationCallbacks): {
   getDebugState(): CultivationDebugState;
+  requestReset(): void;
   toggleVisible(): void;
 } {
   const root = document.querySelector<HTMLElement>("#cultivation-panel");
@@ -1461,6 +1493,7 @@ export function createCultivationPanel(callbacks: CultivationCallbacks): {
   let pendingDangerRank: DangerRank | null = null;
   let dungeonEnterEffectUntil = 0;
   let surfaceDrag: SurfaceDragState | null = null;
+  let resetArmedUntil = 0;
 
   if (!root) {
     return {
@@ -1472,6 +1505,7 @@ export function createCultivationPanel(callbacks: CultivationCallbacks): {
         dialog: null,
         state
       }),
+      requestReset: () => undefined,
       toggleVisible: () => undefined
     };
   }
@@ -1575,6 +1609,7 @@ export function createCultivationPanel(callbacks: CultivationCallbacks): {
   function setPanelVisible(visible: boolean): void {
     const shouldOpenGuide = visible && !panelVisible && !state.guideCompleted;
     panelVisible = visible;
+    callbacks.syncWindowLayout?.(panelVisible);
     if (!panelVisible) {
       activeDialog = null;
       guideVisible = false;
@@ -1902,13 +1937,22 @@ export function createCultivationPanel(callbacks: CultivationCallbacks): {
       return;
     }
 
-    const price = getEquipmentSellPrice(item);
+    const price = getEquipmentSellPrice(item, state);
     state.gold += price;
     state.equipmentBag = state.equipmentBag.filter((entry) => entry.instanceId !== instanceId);
     commit(`出售${item.name}，金币+${price}。`);
   }
 
   function resetForDebug(): void {
+    const now = Date.now();
+    if (resetArmedUntil < now) {
+      resetArmedUntil = now + 10000;
+      callbacks.speak("已进入重置保护：10秒内再次点击重置养成，才会弹出最终确认。", 3000);
+      render();
+      return;
+    }
+    resetArmedUntil = 0;
+
     const warnings = [
       "第一次确认：重置会清空等级、金币、背包、装备和探索记录，确定继续吗？",
       "第二次确认：这个操作不能撤销，真的要重置养成吗？",
@@ -2010,11 +2054,12 @@ export function createCultivationPanel(callbacks: CultivationCallbacks): {
 
     const text = document.createElement("div");
     const equipped = isEquipmentEquipped(state, item.instanceId);
-    text.innerHTML = `<strong>${item.name}${equipped ? " · 已装备" : ""}</strong><span>${describeEquipment(item)} · 售价${getEquipmentSellPrice(item)}G</span>`;
+    const sellPrice = getEquipmentSellPrice(item, state);
+    text.innerHTML = `<strong>${item.name}${equipped ? " · 已装备" : ""}</strong><span>${describeEquipment(item)} · 售价${sellPrice}G</span>`;
 
     const action = mode === "bag"
       ? button({ label: equipped ? "已装备" : "装备", action: () => equipEquipment(item.instanceId), disabled: equipped })
-      : button({ label: `${getEquipmentSellPrice(item)}G`, action: () => sellEquipment(item.instanceId), disabled: equipped });
+      : button({ label: `${sellPrice}G`, action: () => sellEquipment(item.instanceId), disabled: equipped });
     row.append(text, action);
     return row;
   }
@@ -2483,10 +2528,6 @@ export function createCultivationPanel(callbacks: CultivationCallbacks): {
     }
     panel.append(log);
 
-    const reset = button({ label: "重置养成", action: resetForDebug });
-    reset.classList.add("cult-reset");
-    panel.append(reset);
-
     panelRoot.append(panel);
     renderDialog(panelRoot);
     renderGuide(panelRoot);
@@ -2509,6 +2550,7 @@ export function createCultivationPanel(callbacks: CultivationCallbacks): {
       dialog: activeDialog,
       state
     }),
+    requestReset: resetForDebug,
     toggleVisible
   };
 }

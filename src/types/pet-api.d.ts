@@ -9,13 +9,17 @@ type PetUtilityAction =
   | "break-5"
   | "remind-10"
   | "test-5"
-  | "cancel-timer";
+  | "cancel-timer"
+  | "reset-cultivation";
+
+type WindowLayout = "compact" | "expanded";
 
 declare global {
   interface Window {
     petAPI: {
       getCursorPoint(): Promise<{ x: number; y: number }>;
       moveWindow(dx: number, dy: number): Promise<boolean>;
+      setWindowLayout(layout: WindowLayout): Promise<boolean>;
       showMenu(): Promise<void>;
       notify(options: { title: string; body: string }): Promise<boolean>;
       onUtilityAction(listener: (action: PetUtilityAction) => void): () => void;

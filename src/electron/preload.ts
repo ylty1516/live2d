@@ -14,17 +14,22 @@ type PetUtilityAction =
   | "break-5"
   | "remind-10"
   | "test-5"
-  | "cancel-timer";
+  | "cancel-timer"
+  | "reset-cultivation";
 
 type NotifyOptions = {
   title: string;
   body: string;
 };
 
+type WindowLayout = "compact" | "expanded";
+
 const api = {
   getCursorPoint: () => ipcRenderer.invoke("cursor:get-position") as Promise<CursorPoint>,
   moveWindow: (dx: number, dy: number) =>
     ipcRenderer.invoke("window:move-by", dx, dy) as Promise<boolean>,
+  setWindowLayout: (layout: WindowLayout) =>
+    ipcRenderer.invoke("window:set-layout", layout) as Promise<boolean>,
   showMenu: () => ipcRenderer.invoke("menu:show-pet") as Promise<void>,
   notify: (options: NotifyOptions) => ipcRenderer.invoke("app:notify", options) as Promise<boolean>,
   onUtilityAction: (listener: (action: PetUtilityAction) => void) => {

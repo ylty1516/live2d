@@ -129,7 +129,8 @@ type PetUtilityAction =
   | "break-5"
   | "remind-10"
   | "test-5"
-  | "cancel-timer";
+  | "cancel-timer"
+  | "reset-cultivation";
 
 type UtilityTimer = {
   label: string;
@@ -137,6 +138,8 @@ type UtilityTimer = {
   timeoutId: number;
   endsAt: number;
 };
+
+type WindowLayout = "compact" | "expanded";
 
 type AchievementDefinition = {
   id: string;
@@ -163,6 +166,9 @@ type DragState = {
   pointerId: number | null;
   lastScreenPoint: Point | null;
   startClientPoint: Point;
+  frameRequested: boolean;
+  updateInFlight: boolean;
+  pendingWhileBusy: boolean;
 };
 
 type DebugWindow = Window & {
@@ -202,6 +208,7 @@ const petAPI = window.petAPI ?? {
     y: window.screenY + window.innerHeight / 2
   }),
   moveWindow: async () => false,
+  setWindowLayout: async (_layout: WindowLayout) => false,
   showMenu: async () => undefined,
   notify: async () => false,
   onUtilityAction: () => () => undefined,
@@ -341,7 +348,10 @@ const state = {
     moved: false,
     pointerId: null,
     lastScreenPoint: null,
-    startClientPoint: { x: 0, y: 0 }
+    startClientPoint: { x: 0, y: 0 },
+    frameRequested: false,
+    updateInFlight: false,
+    pendingWhileBusy: false
   } as DragState
 };
 
@@ -350,8 +360,19 @@ let achievementPanelVisible = false;
 let achievementLastRenderedAt = 0;
 let achievementLastSignature = "";
 let achievementScrollTop = 0;
+let cultivationPanelVisible = false;
+let currentWindowLayout: WindowLayout = "compact";
 
 const randomItem = <T>(items: readonly T[]): T | undefined => items[Math.floor(Math.random() * items.length)];
+
+function syncWindowLayout(): void {
+  const nextLayout: WindowLayout = achievementPanelVisible || cultivationPanelVisible ? "expanded" : "compact";
+  if (nextLayout === currentWindowLayout) {
+    return;
+  }
+  currentWindowLayout = nextLayout;
+  void petAPI.setWindowLayout(nextLayout);
+}
 
 function resizeCanvas(): void {
   const viewport = state.manifest?.viewport;
@@ -378,8 +399,8 @@ function toVirtualPoint(clientX: number, clientY: number): Point {
 
   const rect = canvas.getBoundingClientRect();
   return {
-    x: (clientX / rect.width) * manifest.viewport.width,
-    y: (clientY / rect.height) * manifest.viewport.height
+    x: ((clientX - rect.left) / rect.width) * manifest.viewport.width,
+    y: ((clientY - rect.top) / rect.height) * manifest.viewport.height
   };
 }
 
@@ -519,6 +540,7 @@ function renderAchievementPanel(entries = getAchievementEntries()): void {
   closeButton.textContent = "关闭";
   closeButton.addEventListener("click", () => {
     achievementPanelVisible = false;
+    syncWindowLayout();
     renderAchievementPanel();
   });
   header.append(title, closeButton);
@@ -574,8 +596,14 @@ function handleUtilityAction(action: PetUtilityAction): void {
     return;
   }
 
+  if (action === "reset-cultivation") {
+    cultivationPanel?.requestReset();
+    return;
+  }
+
   if (action === "toggle-achievements") {
     achievementPanelVisible = !achievementPanelVisible;
+    syncWindowLayout();
     renderAchievementPanel();
     showBubble(achievementPanelVisible ? "成就面板打开了。" : "成就面板收起来了。", 1800);
     return;
@@ -1208,6 +1236,10 @@ cultivationPanel = createCultivationPanel({
     if (reaction === "hit") {
       triggerExpression("exprHit", 1800);
     }
+  },
+  syncWindowLayout: (expanded) => {
+    cultivationPanelVisible = expanded;
+    syncWindowLayout();
   }
 });
 
@@ -1222,10 +1254,57 @@ canvas.addEventListener("pointerdown", async (event) => {
   state.drag.moved = false;
   state.drag.pointerId = event.pointerId;
   state.drag.startClientPoint = { x: event.clientX, y: event.clientY };
+  state.drag.frameRequested = false;
+  state.drag.updateInFlight = false;
+  state.drag.pendingWhileBusy = false;
   state.drag.lastScreenPoint = await petAPI.getCursorPoint();
 });
 
-canvas.addEventListener("pointermove", async (event) => {
+function queueDragMove(): void {
+  if (!state.drag.active) {
+    return;
+  }
+
+  if (state.drag.updateInFlight) {
+    state.drag.pendingWhileBusy = true;
+    return;
+  }
+
+  if (state.drag.frameRequested) {
+    return;
+  }
+
+  state.drag.frameRequested = true;
+  requestAnimationFrame(() => {
+    state.drag.frameRequested = false;
+    void runDragMove();
+  });
+}
+
+async function runDragMove(): Promise<void> {
+  if (!state.drag.active || !state.drag.moved) {
+    return;
+  }
+
+  state.drag.updateInFlight = true;
+  const screenPoint = await petAPI.getCursorPoint();
+  if (state.drag.lastScreenPoint && state.drag.active) {
+    const dx = screenPoint.x - state.drag.lastScreenPoint.x;
+    const dy = screenPoint.y - state.drag.lastScreenPoint.y;
+    if (dx !== 0 || dy !== 0) {
+      await petAPI.moveWindow(dx, dy);
+    }
+  }
+  state.drag.lastScreenPoint = screenPoint;
+  state.drag.updateInFlight = false;
+
+  if (state.drag.pendingWhileBusy) {
+    state.drag.pendingWhileBusy = false;
+    queueDragMove();
+  }
+}
+
+canvas.addEventListener("pointermove", (event) => {
   if (!state.drag.active || state.drag.pointerId !== event.pointerId) {
     return;
   }
@@ -1240,13 +1319,9 @@ canvas.addEventListener("pointermove", async (event) => {
     say("drag", 1800);
   }
 
-  const screenPoint = await petAPI.getCursorPoint();
-  if (state.drag.lastScreenPoint && state.drag.moved) {
-    const dx = screenPoint.x - state.drag.lastScreenPoint.x;
-    const dy = screenPoint.y - state.drag.lastScreenPoint.y;
-    await petAPI.moveWindow(dx, dy);
+  if (state.drag.moved) {
+    queueDragMove();
   }
-  state.drag.lastScreenPoint = screenPoint;
 });
 
 canvas.addEventListener("pointerup", (event) => {
@@ -1260,6 +1335,9 @@ canvas.addEventListener("pointerup", (event) => {
   state.drag.active = false;
   state.drag.pointerId = null;
   state.drag.lastScreenPoint = null;
+  state.drag.frameRequested = false;
+  state.drag.updateInFlight = false;
+  state.drag.pendingWhileBusy = false;
   canvas.releasePointerCapture(event.pointerId);
 
   if (!wasClick) {
@@ -1280,6 +1358,9 @@ canvas.addEventListener("pointercancel", (event) => {
     state.drag.active = false;
     state.drag.pointerId = null;
     state.drag.lastScreenPoint = null;
+    state.drag.frameRequested = false;
+    state.drag.updateInFlight = false;
+    state.drag.pendingWhileBusy = false;
   }
 });
 
